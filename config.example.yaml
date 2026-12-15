@@ -143,6 +143,21 @@ intraday:
     watchlist_pct: 5.0          # 自选组
   eod_summary: true             # 窗口结束后第一跳推当日汇总
 
+# --- 买入行为绊线（guard/watch.py：盯户口变化 → 刚买入就弹窗；零 token；只读）---------
+# 与 intraday 平行：intraday 盯行情异动推手机；guard 盯 qty 增减弹 PC 窗。
+guard:
+  enabled: true
+  interval_sec: 60          # 轮询间隔
+  window_min: 120           # 单次运行盯多久（计划任务 22:25 起 → 00:25 止）
+  recent_buy_min: 60        # 「刚买入」= 60 分钟内有买入事件
+  move_pct: 3.0             # 近期买入的标的，买入后 |涨跌| ≥ 3% → 大波动弹窗
+  popup: true               # PC 置顶弹窗（tkinter 零依赖）
+  popup_timeout_sec: 120    # 弹窗多久自动关
+  push: true                # 同时走推送（high）
+  dedup_min: 30             # 大波动弹窗去重窗口
+  max_popups_per_run: 10    # 单次运行弹窗上限
+  trading_days_only: true   # 周末 / 休市日自动退出
+
 # --- 汇率（账户净值 → 展示币种换算，默认 HKD→MYR） ---------------------------
 # OpenD 无汇率接口（futu 10.11.7108 实测，Forex.* 也拿不到）→ 走免费无 key 的 open.er-api.com。
 # 取不到 / enabled:false → 数据包不写 equity_myr/cash_myr，子代理只显示账户币种原文。

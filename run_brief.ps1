@@ -12,6 +12,7 @@
       run_brief.ps1 -Ask "GLD 怎么样"
       run_brief.ps1 -Rollup         # ⑥:30 那次：简报 + 多周期回滚（日评/周/月/季/年）
       run_brief.ps1 -Rollup -SeedFixtures   # 离线验收（播种 fixture 日记录，不接 OpenD）
+      run_brief.ps1 -OpenDWaitSec 0         # 不等 OpenD 端口（默认：取数前最多等 180 秒，见文末「心跳等待」）
 #>
 param(
     [ValidateSet('brief', 'alert', 'ask')]
@@ -19,7 +20,8 @@ param(
     [string]$Ask = '',
     [switch]$NoPush,
     [switch]$Rollup,
-    [switch]$SeedFixtures
+    [switch]$SeedFixtures,
+    [int]$OpenDWaitSec = 180     # 2026-12-15：正式取数前最多等 OpenD 端口这么久（秒）；0 = 不等
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,6 +88,38 @@ if ($Ask)          { $pyArgs += @('--ask', $Ask) }
 if ($NoPush)       { $pyArgs += '--no-push' }
 if ($Rollup)       { $pyArgs += '--rollup' }
 if ($SeedFixtures) { $pyArgs += '--seed-fixtures' }
+
+# --- OpenD 心跳等待（2026-12-15 加）--------------------------------------------
+# 实况：12-07 起 9 天里 7 天晨间简报失败，日志都是「OpenD 不可用：127.0.0.1:11111 连不上」。
+# 做法：正式取数前先等端口（最多 $OpenDWaitSec 秒，每 10 秒探一次）；等到就继续；等不到也照旧交给 python
+#（它的端口探活会报错），只在没带 -NoPush 时补推一条「简报没出」。离线验收（-SeedFixtures）不等。
+function Test-OpenD([int]$port) {
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $async  = $client.BeginConnect('127.0.0.1', $port, $null, $null)
+        $ok     = $async.AsyncWaitHandle.WaitOne(1500) -and $client.Connected
+        $client.Close()
+        return $ok
+    } catch { return $false }
+}
+if (-not $SeedFixtures -and $OpenDWaitSec -gt 0 -and -not (Test-OpenD 11111)) {
+    $waited = 0
+    while ($waited -lt $OpenDWaitSec) {
+        Start-Sleep -Seconds 10
+        $waited += 10
+        if (Test-OpenD 11111) { break }
+    }
+    if (Test-OpenD 11111) {
+        Write-Host ("OpenD 在等待 " + $waited + " 秒后就绪")
+    } else {
+        Write-Host ("OpenD 端口 11111 等待 " + $waited + " 秒仍未就绪")
+        if (-not $NoPush) {
+            $body = "晨间简报任务已启动，但 OpenD 没开（127.0.0.1:11111 连不上，已等 " + $waited + " 秒）。请打开 moomoo OpenD 并登录。" + (Get-Date -Format 'yyyy-MM-dd HH:mm')
+            $notify = 'from core.config import Config; from core.notifier import send; send(Config(None), "简报没出：OpenD 没开", "' + $body + '", priority="high")'
+            & $py -X utf8 -c $notify
+        }
+    }
+}
 
 & $py @pyArgs
 exit $LASTEXITCODE

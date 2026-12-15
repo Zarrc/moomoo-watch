@@ -106,6 +106,7 @@ python main.py --source futu --mode live   # 真发
 ├── config.example.yaml  # 配置模板（复制成 config.yaml）
 ├── requirements.txt
 ├── run_brief.ps1        # Windows 计划任务包装（处理编码与路径）
+├── guard/               # 🪞 买入行为绊线：盯户口变化 → 刚买入就 PC 弹窗（零 token · 只读）2026-12-02 加
 ├── core/
 │   ├── config.py        # 配置 + 密钥注入（密钥从仓库外读）+ vault 根解析
 │   ├── market.py        # 行情/持仓/账户（fixture 与 futu 两个源）
@@ -228,8 +229,8 @@ L2  周期汇总 报告全文 → Self/投资/{日评,周报,月报,季报,年�
 
 ### 调度（单一入口）
 
-- **06:30 一次 `run_brief.ps1 -Rollup`**：常规简报 + 回滚汇总（哪个周期到期由水位判断）。
-- 30 分钟的高危预警任务**保持不动**（`-Trigger alert`，**绝不带 `-Rollup`**）。
+- **08:50 一次 `run_brief.ps1 -Rollup`**（2026-12-15 自 06:30 改：06:30 时 OpenD 多半没开，见上文「OpenD 必须常驻」）：常规简报 + 回滚汇总（哪个周期到期由水位判断）。
+- 30 分钟一轮的高危预警任务（计划任务 `moomoo-watch alert`：`-Trigger alert`，**绝不带 `-Rollup`**）自 2026-10-24 起**停用**，停用原因未留记录；是否恢复盘中预警待定 —— 恢复前先确认：每 30 分钟会弹一次 PowerShell 窗口，有告警时会调模型。
 - 首跑保护：`rollup.bootstrap_mode: seed`（默认）→ 第一次只登记水位、只出 daily，
   否则首跑会同时触发 5 个报告（5×900s + 打爆 Server酱 5 条/天）。
 
@@ -246,6 +247,21 @@ L2  周期汇总 报告全文 → Self/投资/{日评,周报,月报,季报,年�
 每天 09:10 (+08) 自动判上一美股交易日，盘前/常规/盘后三段行情（OpenD）→ 自动调研究 agent 出
 日报/周报/事件报告。纯标准库 + PyYAML + futu-api（既有依赖），不碰 `main.py`/`core/`，
 密钥走 `.env`（`FRED_API_KEY` / `EDGAR_CONTACT_EMAIL`）。实测坑与数据包契约见 `research/README.md`。
+
+### guard/（买入行为绊线 · 2026-12-02）
+
+[`guard/`](guard/) 盯的不是行情，是**户口变化**：每 60 秒读一次持仓（`position_list_query` + 快照价，**只读**），
+与上一轮 diff —— **刚买入 / 加仓 / 摊平（浮亏中加仓）/ 近期买入后 ±3%** → **PC 置顶弹窗**（tkinter，零依赖）
++ 可选 Telegram。零 token、无 LLM；文案承 fomo-guard 的三红线（不恐吓 / 不宿命 / 不空谈 —— 每个弹窗末尾是一个物理动作）。
+
+- 代码：`guard/watch.py`（主循环）· `guard/detect.py`（纯函数，`tests/test_guard.py`）· `guard/popup.py`（弹窗子进程）
+- 运行：计划任务 22:25 (+08) 调起 → 盯 120 分钟（覆盖美股开盘后 2 小时）→ 退出；周末 / 休市日自动退出
+- 落点：`data/guard/state.json`（基线）· `data/guard/events.jsonl`（事件 + 弹窗点击 RESPONSE，append-only）—— 账户数据，随 `data/` 进 gitignore
+- 配置：`config.yaml` 的 `guard:` 段（间隔 / 窗口 / 阈值 / 弹窗开关 / 去重 / 单次上限）
+- 联调：`python guard/watch.py --once --no-popup --no-push`（只建基线）· `python guard/popup.py --selftest`（弹 20 秒）· `python guard/watch.py --status`（本月统计 + 弹窗点击）
+- 🚩 **只读**：本目录没有任何下单 / 改单 / 解锁交易的调用 —— 机制上碰不到交易接口
+- 与 `intraday/`（行情异动 → 手机）平行；与 fomo-guard 子代理（弹窗之后「要不要过闸」）是身体 / 大脑关系
+- 已知限制：snapshot-diff 看不见**脚本启动前**的买入 → 计划任务 22:25（开盘前 5 分钟）起跑即无此问题；基线过期（> 60 分钟）的差异只记日志不弹
 
 ## 设计原则（踩过坑才写下的）
 
@@ -269,6 +285,9 @@ L2  周期汇总 报告全文 → Self/投资/{日评,周报,月报,季报,年�
   Moomoo MY 客户实测需 `FUTUMY` 才看得到实盘。
 - **交易默认走模拟环境**，切实际盘需二次确认 + 手动输密码（官方限制，无法全自动）。
 - **OpenD 必须常驻且已登录。** 登录态掉了 = 整条管道静默失败，程序每次会做端口探活。
+  2026-12-15 起（晨间简报 9 天失败 7 天后的修复）：登录即启计划任务 `moomoo-watch OpenD` 负责拉起；
+  `run_brief.ps1` 取数前最多等端口 180 秒，等不到会推一条「简报没出」（`-OpenDWaitSec 0` 关闭等待）。
+  OpenD 需勾选自动登录，否则拉起后仍停在登录框。
 - **信用风险：无数据。** 分析框架（见 `docs/分析框架-传导链.md`）的**副刻度 = 信用风险**，
   但**没有任何 API 来源** —— 一律写「无数据」，**绝不用代理指标（信用利差 / CDS / VIX）替代**。
 - **宏观接口字段名未在真机核对。** `macro.py` 的 `get_fed_watch_*` / `get_macro_indicator_history`
